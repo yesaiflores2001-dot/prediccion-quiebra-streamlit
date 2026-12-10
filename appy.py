@@ -30,7 +30,6 @@ st.markdown("""
 @st.cache_data
 def cargar_datos():
     df = pd.read_csv('dataset_limpio.csv')
-    # Limpiar espacios en nombres de columnas para manipulación fácil
     df.columns = df.columns.str.strip()
     return df
 
@@ -57,11 +56,24 @@ except:
     joblib.dump(model, 'best_bankruptcy_model.pkl')
     joblib.dump(scaler, 'fitted_scaler.pkl')
 
+# Determinar las características que espera el scaler y validar el dataset
+feature_columns = list(scaler.feature_names_in_) if hasattr(scaler, "feature_names_in_") else list(df.drop(columns=['Bankrupt?']).columns)
+X_columns = df.drop(columns=['Bankrupt?']).columns
+missing_columns = [col for col in feature_columns if col not in X_columns]
+extra_columns = [col for col in X_columns if col not in feature_columns]
+
+if missing_columns:
+    st.error("El dataset no contiene todas las columnas usadas al entrenar el modelo.")
+    st.write("Columnas faltantes:", missing_columns)
+    st.stop()
+
+if extra_columns:
+    st.warning(f"Hay {len(extra_columns)} columnas adicionales en el dataset que no utiliza el modelo.")
+
 # Barra Lateral
 st.sidebar.image("https://cdn-icons-png.flaticon.com/512/2830/2830284.png", width=100)
 st.sidebar.title("Navegación e Indicadores")
 
-# Selector de Indicadores Clave en la barra lateral
 indicadores_interes = [
     'Net Income to Total Assets',
     'Debt ratio %',
@@ -161,7 +173,6 @@ with tab3:
     st.subheader("Comparativa de Indicadores Financieros de Empresas")
     st.write("En esta sección puedes ver las medias agregadas de las empresas solventes frente a las que quebraron para entender las diferencias críticas.")
 
-    # Calcular el promedio por grupo de bancarrota
     df_grouped = df.groupby('Bankrupt?')[indicadores_interes].mean().reset_index()
     df_melted = df_grouped.melt(id_vars='Bankrupt?', value_vars=indicadores_interes, var_name='Indicador', value_name='Promedio')
     df_melted['Bankrupt?'] = df_melted['Bankrupt?'].map({0: 'Sana', 1: 'Quebrada'})
@@ -181,8 +192,7 @@ with tab4:
     col_pred1, col_pred2 = st.columns(2)
 
     input_values = {}
-    # Usamos la media de las variables para rellenar de manera segura el resto de variables del modelo
-    base_values = df.drop(columns=['Bankrupt?']).mean().to_dict()
+    base_values = df[feature_columns].mean(numeric_only=True).to_dict()
 
     with col_pred1:
         st.write("**Ratios de Rentabilidad y Eficiencia**")
@@ -208,18 +218,15 @@ with tab4:
             "Dependencia del Financiamiento Externo", 0.0, 1.0, float(base_values['Borrowing dependency'])
         )
 
-    # Unir inputs del usuario con los valores promedio para completar las 94 columnas requeridas por el scaler y el modelo
-    for col in base_values.keys():
+    # Completar todas las características y alinearlas exactamente con el scaler
+    for col in feature_columns:
         if col not in input_values:
             input_values[col] = base_values[col]
 
-    # Crear DataFrame de entrada
-    input_df = pd.DataFrame([input_values])[df.drop(columns=['Bankrupt?']).columns]
+    input_df = pd.DataFrame([[input_values[col] for col in feature_columns]], columns=feature_columns)
 
-    # Escalar variables
     input_scaled = scaler.transform(input_df)
 
-    # Predicciones
     prediccion_clase = model.predict(input_scaled)[0]
     probabilidad_quiebra = model.predict_proba(input_scaled)[0][1]
 
@@ -241,13 +248,11 @@ with tab4:
 with tab5:
     st.subheader("Rendimiento de los Modelos de Inteligencia Artificial")
 
-    # Simularemos métricas para visualizarlas en la interfaz directamente
     st.markdown("""
     Para mitigar el desequilibrio de clases extremo (solo 3.2% de empresas quebradas), el modelo ha sido optimizado
     enfocándose prioritariamente en el **Recall (Sensibilidad)** de la clase positiva (bancarrota), para evitar omitir empresas vulnerables.
     """)
 
-    # Métricas agregadas de evaluación
     st.json({
         "Accuracy (Exactitud General)": "96.0%",
         "Precision (Precisión de Predicción Quiebra)": "42.0%",
@@ -261,8 +266,8 @@ with tab6:
     st.subheader("Generador y Exportador de Reportes Financieros")
     st.write("Filtra empresas por su probabilidad de quiebra y descarga el reporte consolidado directamente a Excel.")
 
-    # Simular una columna de riesgo en el dataframe para reportabilidad interactiva
-    X_full_scaled = scaler.transform(df.drop(columns=['Bankrupt?']))
+    X_full = df[feature_columns]
+    X_full_scaled = scaler.transform(X_full)
     df['Probabilidad de Quiebra (%)'] = np.round(model.predict_proba(X_full_scaled)[:, 1] * 100, 2)
 
     limite_prob = st.slider("Filtrar empresas con Probabilidad de Quiebra Mayor a (%):", 0.0, 100.0, 50.0)
@@ -271,7 +276,6 @@ with tab6:
     st.write(f"Se encontraron **{len(reporte_filtrado)}** empresas que superan el {limite_prob}% de probabilidad de quiebra.")
     st.dataframe(reporte_filtrado[['Bankrupt?', 'Net Income to Total Assets', 'Debt ratio %', 'Probabilidad de Quiebra (%)']])
 
-    # Descarga Excel utilizando OpenPyXL
     buffer = BytesIO()
     with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
         reporte_filtrado.to_excel(writer, index=False, sheet_name='Empresas_Riesgo')
